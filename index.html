@@ -278,6 +278,19 @@
   .dday-add{border:1px dashed #9FB3E6; background:transparent; color:#2A55C8; border-radius:999px; padding:6px 14px; font-size:13px; font-weight:600; font-family:inherit; cursor:pointer;}
   .dday-add:hover{background:#E6EEFF;}
   .dday-chip .mine{font-size:10.5px; color:#fff; background:#7C8FC4; border-radius:6px; padding:1px 6px;}
+  .yt-overlay{position:fixed; inset:0; z-index:60; display:none; align-items:center; justify-content:center; background:rgba(8,14,36,.78); backdrop-filter:blur(4px); padding:18px;}
+  .yt-overlay.show{display:flex;}
+  .yt-box{width:min(1040px,100%); background:#0F1A3C; border-radius:16px; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.45);}
+  .yt-head{display:flex; align-items:center; gap:12px; padding:12px 16px; color:#fff;}
+  .yt-title{flex:1; min-width:0; font-weight:700; font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  .yt-ext{color:#A9C0FF; font-size:12.5px; text-decoration:none; white-space:nowrap;}
+  .yt-close{border:0; background:rgba(255,255,255,.12); color:#fff; width:34px; height:34px; border-radius:50%; font-size:15px; cursor:pointer;}
+  .yt-close:hover{background:rgba(255,255,255,.22);}
+  .yt-stage{position:relative; aspect-ratio:16/9; background:#000;}
+  .yt-stage iframe, .yt-stage #ytHost{position:absolute; inset:0; width:100%; height:100%; border:0;}
+  .yt-err{position:absolute; inset:0; display:none; align-items:center; justify-content:center; text-align:center; color:#fff; padding:24px; font-size:14px; line-height:1.6;}
+  .yt-err a{color:#A9C0FF;}
+  .yt-foot{padding:9px 16px 12px; color:#8FA3D6; font-size:12px;}
   .resume-row{margin-top:4px;}
   .resume-btn{display:inline-flex; align-items:center; gap:10px; max-width:100%; padding:9px 18px; border:0; border-radius:999px; background:linear-gradient(135deg,#3B63D6,#1B3FA8); color:#fff; font-family:inherit; font-size:14px; font-weight:600; cursor:pointer; box-shadow:0 6px 16px rgba(35,70,175,.25); text-decoration:none;}
   .resume-btn:hover{filter:brightness(1.08);}
@@ -411,6 +424,19 @@
       <button class="btn" id="spwCancel">취소</button>
       <button class="btn primary" id="spwSubmit">변경하기</button>
     </div>
+  </div>
+</div>
+
+<!-- 유튜브 강의 재생 (보던 위치 기억) -->
+<div class="yt-overlay" id="ytOverlay">
+  <div class="yt-box">
+    <div class="yt-head">
+      <div class="yt-title" id="ytTitle"></div>
+      <a class="yt-ext" id="ytExt" href="#" target="_blank" rel="noopener">새 탭에서 열기 ↗</a>
+      <button class="yt-close" id="ytClose" aria-label="닫기">✕</button>
+    </div>
+    <div class="yt-stage"><div id="ytHost"></div><div class="yt-err" id="ytErr"></div></div>
+    <div class="yt-foot" id="ytFoot">보던 위치가 자동으로 저장돼요. 창을 닫았다가 다시 열면 이어서 재생돼요.</div>
   </div>
 </div>
 
@@ -643,7 +669,7 @@ function renderTabs(){
     </div>`;
   }).join('');
   el.querySelectorAll('.tab').forEach(t=>{
-    t.addEventListener('click', ()=>{ currentGrade = t.dataset.grade; renderAll(); });
+    t.addEventListener('click', ()=>{ userNavigated = true; currentGrade = t.dataset.grade; renderAll(); });
   });
 }
 
@@ -682,10 +708,144 @@ function renderMain(){
   }
 }
 
-// ---------- 이어서 하기 (학생별로 마지막에 연 동영상/퀴즈 기억) ----------
-const LAST_KEY = 'ej_last_v1';
-function lastRead(){ try{ const o = JSON.parse(localStorage.getItem(LAST_KEY)||'{}'); return (studentName && o[studentName]) || null; }catch(e){ return null; } }
-function lastWrite(rec){ if(!studentName) return; try{ const o = JSON.parse(localStorage.getItem(LAST_KEY)||'{}'); o[studentName] = rec; localStorage.setItem(LAST_KEY, JSON.stringify(o)); }catch(e){} }
+// ---------- 이어서 하기 (학생별로 마지막에 연 동영상/퀴즈 + 유튜브 보던 위치 기억, 서버에 저장해 다른 컴퓨터에서도 이어짐) ----------
+const LAST_KEY = 'ej_last_v1', YT_KEY = 'ej_yt_v1', MYDEL_KEY = 'ej_dday_mydel_v1';
+function lsGet(k){ try{ return JSON.parse(localStorage.getItem(k)||'{}') || {}; }catch(e){ return {}; } }
+function lsSet(k,o){ try{ localStorage.setItem(k, JSON.stringify(o)); }catch(e){} }
+function lastRead(){ return (studentName && lsGet(LAST_KEY)[studentName]) || null; }
+function lastWrite(rec){ if(!studentName) return; const o = lsGet(LAST_KEY); o[studentName] = rec; lsSet(LAST_KEY,o); scheduleSync(); }
+function ytRead(){ return (studentName && lsGet(YT_KEY)[studentName]) || {}; }
+function ytWrite(url, rec){ if(!studentName) return; const o = lsGet(YT_KEY); (o[studentName] = o[studentName]||{})[url] = rec; lsSet(YT_KEY,o); }
+function myDelRead(){ return (studentName && lsGet(MYDEL_KEY)[studentName]) || []; }
+
+// ----- 서버 동기화 -----
+let syncTimer = null, syncDirty = false, syncOK = false;
+function sessionH(){ try{ const x = EJ_SSO.read(); return x && x.name===studentName ? x.h : null; }catch(e){ return null; } }
+function collectProgress(){
+  return {last:lastRead(), yt:ytRead(), my:(myDdayRead()[studentName]||[]), del:myDelRead(), off:ddayOffList(), t:Date.now()};
+}
+function mergeProgress(r){
+  if(!r || typeof r!=='object') return;
+  const l = lastRead();
+  if(r.last && r.last.url && (!l || (r.last.t||0) > (l.t||0))){ const o = lsGet(LAST_KEY); o[studentName] = r.last; lsSet(LAST_KEY,o); }
+  const yo = lsGet(YT_KEY); const cur = (yo[studentName] = yo[studentName]||{});
+  Object.keys(r.yt||{}).forEach(u=>{ if(!cur[u] || (r.yt[u].t||0) > (cur[u].t||0)) cur[u] = r.yt[u]; });
+  lsSet(YT_KEY, yo);
+  const dels = lsGet(MYDEL_KEY); const dset = new Set((dels[studentName]||[]).concat(r.del||[])); dels[studentName] = Array.from(dset); lsSet(MYDEL_KEY, dels);
+  const mo = myDdayRead(); const mine = (mo[studentName]||[]).slice(); const have = new Set(mine.map(x=>x.id));
+  (r.my||[]).forEach(x=>{ if(x && x.id && !have.has(x.id)) mine.push(x); });
+  mo[studentName] = mine.filter(x=>!dset.has(x.id)); lsSet(DD_MY_KEY, mo);
+  const oo = lsGet(DD_OFF_KEY); oo[studentName] = Array.from(new Set((oo[studentName]||[]).concat(r.off||[]))); lsSet(DD_OFF_KEY, oo);
+}
+async function pullProgress(){
+  const h = sessionH(); if(!studentName || teacherView || !h) return;
+  const res = await gasPost({action:'getProgress', name:studentName, h});
+  if(!res || !res.ok){ return; }
+  syncOK = true;
+  if(res.data){ try{ mergeProgress(JSON.parse(res.data)); }catch(e){} }
+  if(!userNavigated){ lastRestoredFor = null; }
+  restoreLastGrade(); renderAll(); syncDirty = true; flushSync();
+}
+function scheduleSync(){ syncDirty = true; clearTimeout(syncTimer); syncTimer = setTimeout(flushSync, 2500); }
+async function flushSync(){
+  const h = sessionH(); if(!syncDirty || !studentName || teacherView || !h || !isConfigured()) return;
+  syncDirty = false;
+  const res = await gasPost({action:'setProgress', name:studentName, h, data:JSON.stringify(collectProgress())});
+  if(res && res.ok) syncOK = true;
+}
+function flushSyncNow(){
+  const h = sessionH(); if(!syncDirty || !studentName || teacherView || !h || !isConfigured()) return;
+  syncDirty = false;
+  try{ fetch(GAS_URL, {method:'POST', keepalive:true, headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify({action:'setProgress', name:studentName, h, data:JSON.stringify(collectProgress())})}); }catch(e){}
+}
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden'){ ytSnapshot(); flushSyncNow(); } });
+window.addEventListener('pagehide', ()=>{ ytSnapshot(); flushSyncNow(); });
+let userNavigated = false;
+
+// ----- 유튜브 -----
+function parseYt(url){
+  try{
+    const u = new URL(url); const h = u.hostname.replace(/^www\.|^m\./,'');
+    if(h==='youtu.be') return {vid:u.pathname.slice(1)||null, list:u.searchParams.get('list')};
+    if(h==='youtube.com'){
+      const list = u.searchParams.get('list'); let vid = u.searchParams.get('v');
+      if(!vid){ const m = u.pathname.match(/^\/(embed|shorts|live)\/([\w-]{6,})/); if(m) vid = m[2]; }
+      if(list || vid) return {vid, list};
+    }
+  }catch(e){}
+  return null;
+}
+let ytApiP = null, ytPlayer = null, ytCur = null, ytTimer = null;
+function loadYtApi(){
+  if(window.YT && YT.Player) return Promise.resolve();
+  if(ytApiP) return ytApiP;
+  ytApiP = new Promise((res, rej)=>{
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = function(){ if(prev) try{prev();}catch(e){} res(); };
+    const sc = document.createElement('script'); sc.src = 'https://www.youtube.com/iframe_api'; sc.onerror = ()=>{ ytApiP = null; rej(new Error('yt')); };
+    document.head.appendChild(sc);
+    setTimeout(()=>{ if(!(window.YT && YT.Player)){ ytApiP = null; rej(new Error('timeout')); } }, 12000);
+  });
+  return ytApiP;
+}
+function fmtTime(sec){ sec = Math.max(0, Math.floor(sec||0)); const m = Math.floor(sec/60), s = sec%60; return m+':'+String(s).padStart(2,'0'); }
+function ytSnapshot(){
+  if(!ytPlayer || !ytCur || typeof ytPlayer.getCurrentTime !== 'function') return;
+  try{
+    const d = ytPlayer.getVideoData ? ytPlayer.getVideoData() : {};
+    const sec = Math.floor(ytPlayer.getCurrentTime()||0);
+    const idx = ytPlayer.getPlaylistIndex ? ytPlayer.getPlaylistIndex() : -1;
+    if(!d || !d.video_id) return;
+    const rec = {vid:d.video_id, vtitle:d.title||'', idx:(typeof idx==='number'?idx:-1), sec:sec, t:Date.now()};
+    ytWrite(ytCur.url, rec);
+    const base = {grade:ytCur.grade, url:ytCur.url, title:ytCur.title, unit:'', type:'video', t:Date.now(), vtitle:rec.vtitle, sec:sec};
+    const o = lsGet(LAST_KEY); o[studentName] = base; lsSet(LAST_KEY,o);
+    syncDirty = true;
+    if(rec.vtitle) document.getElementById('ytTitle').textContent = ytCur.title + ' · ' + rec.vtitle;
+  }catch(e){}
+}
+function ytShowErr(html){ const e = document.getElementById('ytErr'); e.innerHTML = html; e.style.display = 'flex'; }
+async function openYt(item){
+  const info = parseYt(item.url); if(!info){ window.open(item.url, '_blank', 'noopener'); return; }
+  ytCur = {url:item.url, title:item.title||'', grade:item.grade||currentGrade};
+  const saved = ytRead()[item.url] || null;
+  document.getElementById('ytTitle').textContent = ytCur.title + (saved && saved.vtitle ? ' · ' + saved.vtitle : '');
+  document.getElementById('ytExt').href = item.url;
+  document.getElementById('ytErr').style.display = 'none';
+  const ov = document.getElementById('ytOverlay'); ov.classList.add('show');
+  document.getElementById('ytFoot').textContent = saved && saved.sec>5 ? ('지난번 보던 곳('+fmtTime(saved.sec)+')부터 이어서 재생해요.') : '보던 위치가 자동으로 저장돼요. 창을 닫았다가 다시 열면 이어서 재생돼요.';
+  try{ await loadYtApi(); }catch(e){ ytShowErr('유튜브를 불러오지 못했어요.<br><a href="'+escapeHtml(item.url)+'" target="_blank" rel="noopener">새 탭에서 열기 ↗</a>'); return; }
+  closePlayerOnly();
+  const host = document.createElement('div'); host.id = 'ytHost'; document.querySelector('.yt-stage').insertBefore(host, document.getElementById('ytErr'));
+  ytPlayer = new YT.Player('ytHost', {
+    width:'100%', height:'100%', playerVars:{playsinline:1, rel:0, autoplay:1},
+    events:{
+      onReady: function(){
+        try{
+          if(info.list){ ytPlayer.loadPlaylist({listType:'playlist', list:info.list, index:(saved && saved.idx>=0 ? saved.idx : 0), startSeconds:(saved?saved.sec:0)}); }
+          else { ytPlayer.loadVideoById({videoId:(saved&&saved.vid)||info.vid, startSeconds:(saved?saved.sec:0)}); }
+        }catch(e){}
+      },
+      onStateChange: function(ev){ if(ev && (ev.data===2 || ev.data===0 || ev.data===1)){ ytSnapshot(); scheduleSync(); renderResume(); } },
+      onError: function(){ ytShowErr('이 영상은 여기서 재생할 수 없어요.<br><a href="'+escapeHtml(item.url)+'" target="_blank" rel="noopener">새 탭에서 열기 ↗</a>'); }
+    }
+  });
+  clearInterval(ytTimer); ytTimer = setInterval(()=>{ ytSnapshot(); }, 4000);
+}
+function closePlayerOnly(){
+  clearInterval(ytTimer); ytTimer = null;
+  if(ytPlayer && ytPlayer.destroy){ try{ ytPlayer.destroy(); }catch(e){} }
+  ytPlayer = null;
+  const h = document.getElementById('ytHost'); if(h && h.parentNode) h.parentNode.removeChild(h);
+}
+function closeYt(){
+  ytSnapshot(); closePlayerOnly(); ytCur = null;
+  document.getElementById('ytOverlay').classList.remove('show');
+  scheduleSync(); renderResume(); markLast();
+}
+document.getElementById('ytClose').addEventListener('click', closeYt);
+document.getElementById('ytOverlay').addEventListener('click', e=>{ if(e.target.id==='ytOverlay') closeYt(); });
+
 document.addEventListener('click', function(e){
   const a = e.target.closest && e.target.closest('a.video-card, a.quiz-card');
   if(!a || !studentName || teacherView) return;
@@ -693,7 +853,9 @@ document.addEventListener('click', function(e){
   const item = allLinks.find(l=>l && l.url===url && l.grade===currentGrade) || allLinks.find(l=>l && l.url===url);
   const isQuiz = a.classList.contains('quiz-card');
   const title = item ? item.title : (a.querySelector('.quiz-title,.vtitle')||{}).textContent || '';
-  lastWrite({grade:currentGrade, url:url, title:title, unit:item?item.unit||'':'', type:isQuiz?'quiz':'video', t:Date.now()});
+  const saved = ytRead()[url];
+  lastWrite({grade:currentGrade, url:url, title:title, unit:item?item.unit||'':'', type:isQuiz?'quiz':'video', t:Date.now(), vtitle:(saved&&saved.vtitle)||'', sec:(saved&&saved.sec)||0});
+  if(!isQuiz && parseYt(url)){ e.preventDefault(); openYt({url:url, title:title, grade:currentGrade}); }
   renderResume(); markLast();
 }, true);
 function markLast(){
@@ -714,8 +876,12 @@ function renderResume(){
   if(!r || !r.url) return;
   const a = document.createElement('a');
   a.className = 'resume-btn'; a.href = r.url; a.target = '_blank'; a.rel = 'noopener';
-  a.innerHTML = '<span>▶ 이어서 하기</span><span class="rk">'+escapeHtml(r.grade)+' · '+(r.type==='quiz'?'퀴즈':'동영상')+'</span><span class="rt">'+escapeHtml((r.unit?r.unit+' ':'')+r.title)+'</span>';
-  a.addEventListener('click', ()=>{ lastWrite(Object.assign({}, r, {t:Date.now()})); });
+  const detail = r.type==='video' && r.vtitle ? (r.title+' · '+r.vtitle+(r.sec>5?' ('+fmtTime(r.sec)+')':'')) : ((r.unit?r.unit+' ':'')+r.title);
+  a.innerHTML = '<span>▶ 이어서 하기</span><span class="rk">'+escapeHtml(r.grade)+' · '+(r.type==='quiz'?'퀴즈':'동영상')+'</span><span class="rt">'+escapeHtml(detail)+'</span>';
+  a.addEventListener('click', ev=>{
+    lastWrite(Object.assign({}, r, {t:Date.now()}));
+    if(r.type==='video' && parseYt(r.url)){ ev.preventDefault(); openYt({url:r.url, title:r.title, grade:r.grade}); }
+  });
   el.appendChild(a);
 }
 let lastRestoredFor = null;
@@ -753,9 +919,9 @@ function myDdayItems(){
     const t = new Date(y,m-1,d), n = new Date(); n.setHours(0,0,0,0);
     return {id:x.id, title:x.title, date:x.date, days:Math.round((t-n)/86400000), mine:true}; });
 }
-function myDdayRemove(id){ try{ const o = myDdayRead(); o[studentName] = (o[studentName]||[]).filter(x=>x.id!==id); localStorage.setItem(DD_MY_KEY, JSON.stringify(o)); }catch(e){} renderDday(); }
+function myDdayRemove(id){ try{ const dl = lsGet(MYDEL_KEY); (dl[studentName] = dl[studentName]||[]).push(id); lsSet(MYDEL_KEY, dl); }catch(e){} scheduleSync(); try{ const o = myDdayRead(); o[studentName] = (o[studentName]||[]).filter(x=>x.id!==id); localStorage.setItem(DD_MY_KEY, JSON.stringify(o)); }catch(e){} renderDday(); }
 function ddayOffList(){ try{ const o = JSON.parse(localStorage.getItem(DD_OFF_KEY)||'{}'); return (o[studentName]||[]); }catch(e){ return []; } }
-function ddayDismiss(id){ try{ const o = JSON.parse(localStorage.getItem(DD_OFF_KEY)||'{}'); (o[studentName] = o[studentName]||[]).push(id); localStorage.setItem(DD_OFF_KEY, JSON.stringify(o)); }catch(e){} renderDday(); }
+function ddayDismiss(id){ scheduleSync(); try{ const o = JSON.parse(localStorage.getItem(DD_OFF_KEY)||'{}'); (o[studentName] = o[studentName]||[]).push(id); localStorage.setItem(DD_OFF_KEY, JSON.stringify(o)); }catch(e){} renderDday(); }
 function renderDday(){
   const row = document.getElementById('ddayRow'); if(!row) return;
   row.innerHTML = '';
@@ -783,7 +949,7 @@ document.getElementById('mddSubmit').addEventListener('click', ()=>{
   if(!t || !d){ document.getElementById('mddMsg').textContent = '이름과 날짜를 모두 입력해 주세요.'; return; }
   try{ const o = myDdayRead(); (o[studentName] = o[studentName]||[]).push({id:'m-'+Date.now(), title:t, date:d}); localStorage.setItem(DD_MY_KEY, JSON.stringify(o)); }
   catch(e){ document.getElementById('mddMsg').textContent = '이 브라우저에서는 저장할 수 없어요.'; return; }
-  document.getElementById('mddOverlay').classList.remove('show'); renderDday();
+  document.getElementById('mddOverlay').classList.remove('show'); renderDday(); scheduleSync();
 });
 function renderDdayAdmin(){
   const el = document.getElementById('ddAdminList'); if(!el) return;
@@ -1145,7 +1311,9 @@ function updateGate(){
   restoreLastGrade();
   renderResume();
   markLast();
+  if(studentName && !teacherView && pulledFor !== studentName){ pulledFor = studentName; pullProgress(); }
 }
+let pulledFor = null;
 function setGateMode(mode){
   gateMode = mode;
   document.getElementById('gTabLogin').classList.toggle('on', mode==='login');
