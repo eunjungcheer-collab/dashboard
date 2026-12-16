@@ -278,6 +278,13 @@
   .dday-add{border:1px dashed #9FB3E6; background:transparent; color:#2A55C8; border-radius:999px; padding:6px 14px; font-size:13px; font-weight:600; font-family:inherit; cursor:pointer;}
   .dday-add:hover{background:#E6EEFF;}
   .dday-chip .mine{font-size:10.5px; color:#fff; background:#7C8FC4; border-radius:6px; padding:1px 6px;}
+  .resume-row{margin-top:4px;}
+  .resume-btn{display:inline-flex; align-items:center; gap:10px; max-width:100%; padding:9px 18px; border:0; border-radius:999px; background:linear-gradient(135deg,#3B63D6,#1B3FA8); color:#fff; font-family:inherit; font-size:14px; font-weight:600; cursor:pointer; box-shadow:0 6px 16px rgba(35,70,175,.25); text-decoration:none;}
+  .resume-btn:hover{filter:brightness(1.08);}
+  .resume-btn .rt{overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:46vw;}
+  .resume-btn .rk{font-size:11px; font-weight:500; opacity:.85; background:rgba(255,255,255,.18); border-radius:999px; padding:2px 8px;}
+  .last-tag{display:inline-block; margin-left:6px; font-size:10.5px; font-weight:700; color:#fff; background:#E08A1E; border-radius:6px; padding:1px 7px; vertical-align:middle;}
+  .quiz-card.is-last, .video-card.is-last{box-shadow:0 0 0 2px #E08A1E, 0 6px 16px rgba(224,138,30,.18);}
   @keyframes ddp{50%{opacity:.55;}}
   .dd-admin-row{display:flex; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--line); font-size:13px;}
   .dd-admin-row span{flex:1; min-width:0;}
@@ -335,6 +342,7 @@
       <div class="who-avatar" id="whoAvatar"></div>
       <div class="who-name" id="whoName"></div>
       <div class="dday-row" id="ddayRow"></div>
+      <div class="resume-row" id="resumeRow"></div>
     </div>
     <div class="content">
       <div class="grade-head">
@@ -674,11 +682,57 @@ function renderMain(){
   }
 }
 
+// ---------- 이어서 하기 (학생별로 마지막에 연 동영상/퀴즈 기억) ----------
+const LAST_KEY = 'ej_last_v1';
+function lastRead(){ try{ const o = JSON.parse(localStorage.getItem(LAST_KEY)||'{}'); return (studentName && o[studentName]) || null; }catch(e){ return null; } }
+function lastWrite(rec){ if(!studentName) return; try{ const o = JSON.parse(localStorage.getItem(LAST_KEY)||'{}'); o[studentName] = rec; localStorage.setItem(LAST_KEY, JSON.stringify(o)); }catch(e){} }
+document.addEventListener('click', function(e){
+  const a = e.target.closest && e.target.closest('a.video-card, a.quiz-card');
+  if(!a || !studentName || teacherView) return;
+  const url = a.getAttribute('href');
+  const item = allLinks.find(l=>l && l.url===url && l.grade===currentGrade) || allLinks.find(l=>l && l.url===url);
+  const isQuiz = a.classList.contains('quiz-card');
+  const title = item ? item.title : (a.querySelector('.quiz-title,.vtitle')||{}).textContent || '';
+  lastWrite({grade:currentGrade, url:url, title:title, unit:item?item.unit||'':'', type:isQuiz?'quiz':'video', t:Date.now()});
+  renderResume(); markLast();
+}, true);
+function markLast(){
+  const r = lastRead();
+  document.querySelectorAll('.quiz-card, .video-card').forEach(a=>{
+    const on = !!(r && a.getAttribute('href')===r.url && r.grade===currentGrade);
+    a.classList.toggle('is-last', on);
+    const t = a.querySelector('.quiz-title,.vtitle');
+    if(!t) return;
+    const old = t.querySelector('.last-tag'); if(old) old.remove();
+    if(on){ const tag = document.createElement('span'); tag.className = 'last-tag'; tag.textContent = '마지막으로 본 것'; t.appendChild(tag); }
+  });
+}
+function renderResume(){
+  const el = document.getElementById('resumeRow'); if(!el) return;
+  el.innerHTML = '';
+  const r = (studentName && !teacherView) ? lastRead() : null;
+  if(!r || !r.url) return;
+  const a = document.createElement('a');
+  a.className = 'resume-btn'; a.href = r.url; a.target = '_blank'; a.rel = 'noopener';
+  a.innerHTML = '<span>▶ 이어서 하기</span><span class="rk">'+escapeHtml(r.grade)+' · '+(r.type==='quiz'?'퀴즈':'동영상')+'</span><span class="rt">'+escapeHtml((r.unit?r.unit+' ':'')+r.title)+'</span>';
+  a.addEventListener('click', ()=>{ lastWrite(Object.assign({}, r, {t:Date.now()})); });
+  el.appendChild(a);
+}
+let lastRestoredFor = null;
+function restoreLastGrade(){
+  if(!studentName || teacherView || lastRestoredFor === studentName) return;
+  lastRestoredFor = studentName;
+  const r = lastRead();
+  if(r && GRADES.indexOf(r.grade) !== -1 && r.grade !== currentGrade){ currentGrade = r.grade; renderAll(); }
+}
+
 function renderAll(){
   renderTabs();
   renderMain();
   renderDday();
   renderDdayAdmin();
+  renderResume();
+  markLast();
 }
 
 // ---------- D-DAY (시험 날짜) ----------
@@ -1088,6 +1142,9 @@ function updateGate(){
   }
   document.getElementById('whoAvatar').textContent = studentName ? Array.from(studentName)[0] : '';
   renderDday();
+  restoreLastGrade();
+  renderResume();
+  markLast();
 }
 function setGateMode(mode){
   gateMode = mode;
