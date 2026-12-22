@@ -1,0 +1,42 @@
+# backend/Code.gs 를 고쳐서 올리면 자동으로 구글 앱스크립트에 저장하고, 기존 웹앱 배포(같은 주소)를 새 버전으로 업데이트합니다.
+# 필요한 설정: GitHub 저장소 Settings > Secrets and variables > Actions 에 CLASPRC_JSON (clasp login 으로 만들어진 ~/.clasprc.json 내용) 등록
+name: Deploy Apps Script
+on:
+  push:
+    branches: [main]
+    paths: ['backend/Code.gs', '.github/workflows/deploy-apps-script.yml']
+  workflow_dispatch:
+concurrency: apps-script-deploy
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      SCRIPT_ID: 1004lllWPbY4iic64ScVOsIXn6Evx1XpdtupTd5TyEO_ismy27jYmkTuG
+      DEPLOYMENT_ID: AKfycbzAC_9Fex_a1lYHFHowsoKjkT2OnRHtLUO1mr8Jz9ieJQd_DVwBTxHXy7qSjdUmz2Tp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install -g @google/clasp@2
+      - name: clasp 로그인 정보 넣기
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          test -n "$CLASPRC_JSON" || { echo "CLASPRC_JSON secret 이 없습니다"; exit 1; }
+          printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json
+      - name: 현재 앱스크립트(설정 파일 포함) 내려받기
+        run: |
+          mkdir -p /tmp/gas && cd /tmp/gas
+          echo "{\"scriptId\":\"$SCRIPT_ID\"}" > .clasp.json
+          clasp pull
+          ls
+      - name: 새 Code.gs 덮어쓰고 저장
+        run: |
+          cp backend/Code.gs /tmp/gas/Code.js
+          cd /tmp/gas
+          if [ -f Code.gs ]; then rm Code.gs; fi
+          clasp push -f
+      - name: 기존 배포를 새 버전으로 업데이트 (주소 그대로)
+        run: |
+          cd /tmp/gas
+          clasp deploy -i "$DEPLOYMENT_ID" -d "auto $(date -u +%Y-%m-%dT%H:%M:%SZ) ${GITHUB_SHA::7}"
