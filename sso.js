@@ -35,8 +35,12 @@
   }
   function write(s) { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) {} }
   // 방금 서버에서 확인한 경우(로그인 직후)에는 vt=지금으로 저장
-  function save(name, h, off, verifiedNow) {
-    write({ v: 2, name: name, h: h, off: off || [], exp: Date.now() + TTL, vt: verifiedNow === false ? 0 : Date.now() });
+  // shared=true: 공용 컴퓨터 로그인 → 2시간만 유지(대시보드를 열어도 연장되지 않음)
+  var SHARED_TTL = 2 * 3600 * 1000;
+  function save(name, h, off, verifiedNow, shared) {
+    var o = { v: 2, name: name, h: h, off: off || [], exp: Date.now() + (shared ? SHARED_TTL : TTL), vt: verifiedNow === false ? 0 : Date.now() };
+    if (shared) o.tmp = 1;
+    write(o);
   }
   function setOff(off) {
     var s = read(); if (!s) return;
@@ -47,7 +51,7 @@
   function touch(off) {
     var s = read(); if (!s) return;
     s.off = off || [];
-    s.exp = Date.now() + TTL;
+    if (!s.tmp) s.exp = Date.now() + TTL;   // 공용 컴퓨터 로그인은 연장하지 않음
     write(s);
   }
   function markVerified() {
