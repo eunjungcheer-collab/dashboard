@@ -808,17 +808,20 @@ function parseYt(url){
 }
 let ytEnded = false;
 let ytApiP = null, ytPlayer = null, ytCur = null, ytTimer = null, ytIds = [], ytListTimer = null;
-const YT_TITLES_KEY = 'ej_yttitles_v1';
+const YT_TITLES_KEY = 'ej_yttitles_v2';   // v2: {id:{t:제목, ts:저장시각}} — 제목을 고쳐도 곧 반영되도록 만료 시간을 둠
+const YT_TITLE_TTL = 5*60*1000;
 function ytTitleCache(){ return lsGet(YT_TITLES_KEY); }
+function ytTitleOf(cache, id){ const c = cache[id]; return c && c.t ? c.t : ''; }
 async function ytFetchTitles(ids, onEach){
-  const cache = ytTitleCache(); let i = 0;
+  const cache = ytTitleCache(); let i = 0; const now = Date.now();
   async function worker(){
     while(i < ids.length){
       const id = ids[i++];
-      if(cache[id]) continue;
+      const c = cache[id];
+      if(c && c.t && now - (c.ts||0) < YT_TITLE_TTL) continue;
       try{
         const r = await fetch('https://www.youtube.com/oembed?format=json&url='+encodeURIComponent('https://www.youtube.com/watch?v='+id));
-        if(r.ok){ const j = await r.json(); if(j && j.title){ cache[id] = j.title; onEach(id, j.title); } }
+        if(r.ok){ const j = await r.json(); if(j && j.title){ cache[id] = {t:j.title, ts:Date.now()}; onEach(id, j.title); } }
       }catch(e){}
     }
   }
@@ -834,7 +837,7 @@ function ytBuildList(){
   const cache = ytTitleCache();
   ids.forEach((id, i)=>{
     const b = document.createElement('button'); b.className = 'yt-item'; b.dataset.id = id; b.dataset.i = i;
-    b.innerHTML = '<span class="n">'+(i+1)+'</span><span class="t">'+escapeHtml(cache[id] || (i+1)+'번째 영상')+'</span>';
+    b.innerHTML = '<span class="n">'+(i+1)+'</span><span class="t">'+escapeHtml(ytTitleOf(cache,id) || (i+1)+'번째 영상')+'</span>';
     b.addEventListener('click', ()=>{ try{ ytPlayer.playVideoAt(i); }catch(e){} });
     list.appendChild(b);
   });
@@ -850,7 +853,16 @@ function ytMarkCur(){
     const i = Number(b.dataset.i); b.classList.toggle('cur', i===idx);
     b.classList.toggle('done', !!(ytCur && ((ytRead()[ytCur.url]||{}).done||{})[b.dataset.id]));
   });
-  const cur = list.querySelector('.yt-item.cur'); if(cur && cur.scrollIntoView) cur.scrollIntoView({block:'nearest'});
+  const cur = list.querySelector('.yt-item.cur');
+  // 지금 재생 중인 영상은 플레이어가 아는 최신 제목으로 목록에도 바로 반영
+  try{
+    const vd = ytPlayer.getVideoData && ytPlayer.getVideoData();
+    if(cur && vd && vd.title && vd.video_id === cur.dataset.id){
+      const t = cur.querySelector('.t'); if(t && t.textContent !== vd.title) t.textContent = vd.title;
+      const c = ytTitleCache(); c[vd.video_id] = {t:vd.title, ts:Date.now()}; lsSet(YT_TITLES_KEY, c);
+    }
+  }catch(e){}
+  if(cur && cur.scrollIntoView) cur.scrollIntoView({block:'nearest'});
 }
 function loadYtApi(){
   if(window.YT && YT.Player) return Promise.resolve();
